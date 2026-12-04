@@ -40,6 +40,15 @@ _NUM_RE = re.compile(
     r"m[ms23]?|cm[ms23]?|mmol|mol/L|[muµ]M|mM|nM|pM|wt%|at%|vol%|mol%|h|min|s)?"
 )
 _RANGE_RE = re.compile(r"(?<![\d.])([+\-−]?\d+(?:\.\d+)?)\s*[-–—~～至到]\s*([+\-−]?\d+(?:\.\d+)?)(?![\d.])")
+_BOUND_RE = re.compile(r"(?P<op>>=|<=|[≤≥<>]|不超过|不高于|不低于|不少于|至多|至少|超过|高于|低于|大于|小于|"
+                       r"\b(?:at least|at most|no more than|no less than|not more than|not less than|greater than|less than)\b)\s*"
+                       r"(?P<value>[+\-−]?\d+(?:\.\d+)?(?:\s*[%％])?)", re.I)
+_BOUND_ALIASES = {"≥": ">=", "不低于": ">=", "至少": ">=", "at least": ">=",
+                  "不少于": ">=", "no less than": ">=", "not less than": ">=",
+                  "≤": "<=", "不超过": "<=", "不高于": "<=", "至多": "<=", "at most": "<=",
+                  "no more than": "<=", "not more than": "<=",
+                  "超过": ">", "高于": ">", "大于": ">", "greater than": ">",
+                  "低于": "<", "小于": "<", "less than": "<"}
 _CITE_BRACKET_RE = re.compile(r"\[[\d\s,\-–]+\]")
 _CITE_AUTHORYEAR_RE = re.compile(
     r"\([A-Z][A-Za-z\-]+(?:\s+et\s+al\.?)?(?:\s+(?:and|&)\s+[A-Z][A-Za-z\-]+)?,?\s+\d{4}[a-z]?\)"
@@ -78,6 +87,11 @@ def _norm_num(tok):
 def extract_numbers(text):
     text = _RANGE_RE.sub(lambda m: f" {m[1]} {m[2]} ", text)
     return Counter(_norm_num(t) for t in _NUM_RE.findall(text) if t.strip())
+
+
+def extract_bounds(text):
+    return Counter(_BOUND_ALIASES.get(m["op"].lower(), m["op"]) + _norm_num(m["value"])
+                   for m in _BOUND_RE.finditer(text))
 
 
 def extract_citations(text):
@@ -201,6 +215,7 @@ def main(argv):
                 (errors if level == "ERROR" else warnings).append(msg)
 
     diff_counter("number", extract_numbers(orig), extract_numbers(pol))
+    diff_counter("numeric bound", extract_bounds(orig), extract_bounds(pol))
     diff_counter("citation", extract_citations(orig), extract_citations(pol))
     diff_counter("figref", extract_figrefs(orig), extract_figrefs(pol))
     diff_counter("abbrev", extract_abbrevs(orig), extract_abbrevs(pol))
@@ -213,6 +228,8 @@ def main(argv):
         for left, right in zip(original_sentences, polished_sentences):
             if extract_numbers(left["text"]) != extract_numbers(right["text"]):
                 errors.append(f"{left['id']}: numeric value, sign or unit moved or changed")
+            if extract_bounds(left["text"]) != extract_bounds(right["text"]):
+                errors.append(f"{left['id']}: numeric bound moved or changed")
             if extract_citations(left["text"]) != extract_citations(right["text"]):
                 errors.append(f"{left['id']}: citation moved or changed")
             if negation_cue_count(left["text"]) != negation_cue_count(right["text"]):
