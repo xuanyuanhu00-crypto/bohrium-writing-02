@@ -47,8 +47,9 @@ description: 对中英文科研文本做语义保持的最小编辑润色：修�
 
 ### 5. 机检守恒
 运行 `scripts/check_invariants.py work/source.txt work/polished.txt --term-table work/term_table.md --report work/invariants_report.json`。
-- 检查项：数值与单位多重集守恒、引用标记守恒、图表公式指向守恒、缩写守恒、限定词强度分层计数、术语表禁用写法残留。
-- 出现 ERROR 必须逐条修复后重跑，直至通过；WARNING（限定词计数变化等启发式项）须由 Agent 逐条裁定：确认语义未漂移的在 result.json 说明，确认漂移的退回修复。
+保留同序句子的数值、符号、单位和引文。机检会检查句间错配；拆句或并句时，按修改清单逐条回查原句与对应的全部改句。
+- 检查项：数值与单位多重集守恒（全文级 + 逐句级，句间对调数字可检出）、引用标记守恒（同上逐句级）、图表公式指向守恒、缩写守恒、限定词强度分层计数（句数一致时逐句给出带句号的定位）、限定条件线索逐句计数（仅/只/均/分别/同时/独立/only/each/respectively 等范围与分配限定词丢失或新增时警示限定范围漂移）、否定线索逐句计数（否定范围漂移警示）、术语表禁用写法残留。
+- 出现 ERROR 必须逐条修复后重跑，直至通过；WARNING（限定词计数、否定线索计数、句数变化等启发式项）须由 Agent 逐条裁定：确认语义未漂移的在 result.json 说明，确认漂移的退回修复。拆句或并句导致句数变化时，修改记录必须能解释每一处拆分。
 
 ### 6. 回读校验
 对每条有修改的句子，脱离修改过程重新对照原文与改文，专查脚本覆盖不到的项：否定范围、条件句逻辑、量词、主张归属、术语专业含义偏移。发现漂移即退回第 4 步修复。双语任务对关键论断句（含数值或因果断言）做回译抽查。
@@ -76,7 +77,7 @@ description: 对中英文科研文本做语义保持的最小编辑润色：修�
 
 ## 资源清单
 - `scripts/split_sentences.py`：中英文分句编号（保护小数、缩写、引用标号），输出可无损重组的 sentences.json。
-- `scripts/check_invariants.py`：数值/单位、引用、图表指向、缩写、限定词强度、术语禁用写法的原文—改文守恒机检。
+- `scripts/check_invariants.py`：数值/单位、引用、图表指向、缩写、限定词强度（句级定位）、限定条件线索（仅/只/均/分别/only/each/respectively 等）、否定线索、术语禁用写法的原文—改文守恒机检（含逐句级对调检测）。
 - `assets/changelog.template.md`、`assets/term-table.template.md`：修改记录与术语表模板。
 - `references/edit-types.md`：修改类型标签体系与理由写作规范。
 - `references/style-guide-zh.md`、`references/style-guide-en.md`：中英文语气语域与高频错误规则。

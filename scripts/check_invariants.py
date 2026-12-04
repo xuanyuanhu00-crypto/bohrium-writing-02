@@ -12,7 +12,14 @@ Checks (ERROR = must fix, WARNING = agent adjudicates):
   citations    bracketed [12]/[1-3] and author-year markers conserved. [ERROR]
   figrefs      图N/表N/式(N)/Fig. N/Table N/Eq. (N)/Sec. N conserved.  [ERROR]
   abbrevs      Latin abbreviations (ALLCAPS >=2) conserved.            [ERROR]
-  hedges       per-tier hedge-strength counts (zh+en).                 [WARNING]
+  hedges       per-tier hedge-strength counts (zh+en); per-sentence
+               differences carry the sentence id.                      [WARNING]
+  negation     per-sentence negation-cue counts (未/没有/并非/not/no/...
+               conserved); changes flag possible negation-scope drift. [WARNING]
+  qualifiers   per-sentence condition-qualifier cue counts (仅/只/均/
+               分别/同时/独立/only/each/respectively/independently...
+               conserved); changes flag possible scope drift of the
+               limiting condition.                                     [WARNING]
   term-table   banned variant forms must not appear in polished;
                canonical form must appear at least once if any variant
                appeared in the original.                               [ERROR]
@@ -25,12 +32,14 @@ import re
 import sys
 from collections import Counter
 
+from split_sentences import split_sentences
+
 _NUM_RE = re.compile(
-    r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:\s*[x×]\s*10\^?-?\d+|[eE][-+]?\d+)?"
+    r"[+\-−]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:\s*[x×]\s*10\^?[-−]?\d+|[eE][+\-−]?\d+)?"
     r"\s*(?:%|％|‰|°C|°F|K|k?Da|[kKMGT]?(?:Hz|Pa|W|V|A|J|g|m|s|L|mol|bar|atm|eV)|"
     r"m[ms23]?|cm[ms23]?|mmol|mol/L|[muµ]M|mM|nM|pM|wt%|at%|vol%|mol%|h|min|s)?"
 )
-_RANGE_RE = re.compile(r"\d+(?:\.\d+)?\s*[-–—~～至到]\s*\d+(?:\.\d+)?")
+_RANGE_RE = re.compile(r"(?<![\d.])([+\-−]?\d+(?:\.\d+)?)\s*[-–—~～至到]\s*([+\-−]?\d+(?:\.\d+)?)(?![\d.])")
 _CITE_BRACKET_RE = re.compile(r"\[[\d\s,\-–]+\]")
 _CITE_AUTHORYEAR_RE = re.compile(
     r"\([A-Z][A-Za-z\-]+(?:\s+et\s+al\.?)?(?:\s+(?:and|&)\s+[A-Z][A-Za-z\-]+)?,?\s+\d{4}[a-z]?\)"
@@ -59,7 +68,7 @@ _HEDGE_TIERS_EN = [
 
 def _norm_num(tok):
     t = tok.strip().lower().replace(",", "").replace("％", "%").replace(" ", "")
-    t = t.replace("×", "x").replace("^", "")
+    t = t.replace("×", "x").replace("^", "").replace("−", "-").lstrip("+")
     m = re.match(r"^(\d+(?:\.\d+)?)%$", t)
     if m:  # unify "5%" and "5 %" already handled; keep as-is
         pass
@@ -67,9 +76,7 @@ def _norm_num(tok):
 
 
 def extract_numbers(text):
-    text = re.sub(_RANGE_RE, lambda m: " %s %s " % (
-        m.group(0).split(re.findall(r"[-–—~～至到]", m.group(0))[0])[0].strip(),
-        m.group(0).split(re.findall(r"[-–—~～至到]", m.group(0))[0])[-1].strip()), text)
+    text = _RANGE_RE.sub(lambda m: f" {m[1]} {m[2]} ", text)
     return Counter(_norm_num(t) for t in _NUM_RE.findall(text) if t.strip())
 
 
@@ -94,6 +101,25 @@ def extract_abbrevs(text):
     return Counter(t for t in _ABBREV_RE.findall(text) if t not in stop)
 
 
+# 否定线索：中文按长词优先消隐计数，避免“尚未”被“未”重复计数；
+# 英文用词边界。刻意保持少量高频线索，误报由 WARNING 级人工裁决吸收。
+_NEG_CUES_ZH = ["尚未", "并未", "并无", "并非", "没有", "不再", "不能",
+                "无法", "难以", "未"]
+_NEG_CUES_EN = ["not", "no", "never", "without", "neither", "nor"]
+
+
+def negation_cue_count(text):
+    n, tmp = 0, text
+    for cue in _NEG_CUES_ZH:
+        c = tmp.count(cue)
+        n += c
+        tmp = tmp.replace(cue, "\x00" * len(cue))
+    low = text.lower()
+    for cue in _NEG_CUES_EN:
+        n += len(re.findall(r"\b%s\b" % cue, low))
+    return n
+
+
 def hedge_counts(text):
     counts = {}
     for tier, words in _HEDGE_TIERS_ZH:
@@ -103,6 +129,26 @@ def hedge_counts(text):
         counts["en:" + tier] = sum(len(re.findall(r"\b%s(?:s|ed|ing)?\b" % re.escape(w), low))
                                    for w in words)
     return counts
+
+
+# 限定条件线索：范围/分配/方式限定词。与否定线索同法：中文按长词优先消隐，
+# 英文用词边界；计数变化仅提示复核限定范围，由 WARNING 级人工裁决。
+_QUAL_CUES_ZH = ["仅", "只", "均", "分别", "各自", "同时", "独立", "共同",
+                 "逐一", "任意", "所有", "全部"]
+_QUAL_CUES_EN = ["only", "each", "respectively", "independently",
+                 "simultaneously", "jointly", "all", "any"]
+
+
+def qualifier_cue_count(text):
+    n, tmp = 0, text
+    for cue in sorted(_QUAL_CUES_ZH, key=len, reverse=True):
+        c = tmp.count(cue)
+        n += c
+        tmp = tmp.replace(cue, "\x00" * len(cue))
+    low = text.lower()
+    for cue in _QUAL_CUES_EN:
+        n += len(re.findall(r"\b%s\b" % cue, low))
+    return n
 
 
 def parse_term_table(path):
@@ -159,11 +205,36 @@ def main(argv):
     diff_counter("figref", extract_figrefs(orig), extract_figrefs(pol))
     diff_counter("abbrev", extract_abbrevs(orig), extract_abbrevs(pol))
 
-    ho, hp = hedge_counts(orig), hedge_counts(pol)
-    for tier in sorted(ho):
-        if ho[tier] != hp[tier]:
-            warnings.append("hedge %s: original=%d polished=%d (adjudicate semantic drift)"
-                            % (tier, ho[tier], hp[tier]))
+    original_sentences, polished_sentences = split_sentences(orig), split_sentences(pol)
+    sentence_aligned = len(original_sentences) == len(polished_sentences)
+    if not sentence_aligned:
+        warnings.append("sentence count changed; recheck the edit log before claiming sentence-level preservation")
+    else:
+        for left, right in zip(original_sentences, polished_sentences):
+            if extract_numbers(left["text"]) != extract_numbers(right["text"]):
+                errors.append(f"{left['id']}: numeric value, sign or unit moved or changed")
+            if extract_citations(left["text"]) != extract_citations(right["text"]):
+                errors.append(f"{left['id']}: citation moved or changed")
+            if negation_cue_count(left["text"]) != negation_cue_count(right["text"]):
+                warnings.append(f"{left['id']}: negation cue count changed; recheck negation scope")
+            if qualifier_cue_count(left["text"]) != qualifier_cue_count(right["text"]):
+                warnings.append(f"{left['id']}: qualifier cue count changed; "
+                                "recheck the scope of the limiting condition "
+                                "(仅/只/均/分别/only/each/respectively...)")
+            lho, lhp = hedge_counts(left["text"]), hedge_counts(right["text"])
+            for tier in sorted(lho):
+                if lho[tier] != lhp[tier]:
+                    warnings.append(f"{left['id']}: hedge {tier}: original={lho[tier]} "
+                                    f"polished={lhp[tier]} (adjudicate semantic drift)")
+
+    # 全文 hedge 总计检查仅在句数不一致（无法句级定位）时运行；
+    # 句数一致时由句级检查给出带句号的警告。
+    if not sentence_aligned:
+        ho, hp = hedge_counts(orig), hedge_counts(pol)
+        for tier in sorted(ho):
+            if ho[tier] != hp[tier]:
+                warnings.append("hedge %s: original=%d polished=%d (adjudicate semantic drift)"
+                                % (tier, ho[tier], hp[tier]))
 
     if args.term_table:
         for row in parse_term_table(args.term_table):
