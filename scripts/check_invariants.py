@@ -31,6 +31,7 @@ import json
 import re
 import sys
 from collections import Counter
+from itertools import groupby
 
 from split_sentences import split_sentences
 
@@ -92,6 +93,18 @@ def extract_numbers(text):
 def extract_bounds(text):
     return Counter(_BOUND_ALIASES.get(m["op"].lower(), m["op"]) + _norm_num(m["value"])
                    for m in _BOUND_RE.finditer(text))
+
+
+def extract_ranges(text):
+    # Citation ranges belong to citation checking, not numerical intervals.
+    return Counter(tuple(map(_norm_num, pair))
+                   for pair in _RANGE_RE.findall(_CITE_BRACKET_RE.sub("", text)))
+
+
+def ordered_values(text):
+    text = _CITE_BRACKET_RE.sub("", _CITE_AUTHORYEAR_RE.sub("", text))
+    text = _RANGE_RE.sub(lambda match: f" {match[1]} {match[2]} ", text)
+    return [_norm_num(token) for token in _NUM_RE.findall(text) if token.strip()]
 
 
 def extract_citations(text):
@@ -216,22 +229,47 @@ def main(argv):
 
     diff_counter("number", extract_numbers(orig), extract_numbers(pol))
     diff_counter("numeric bound", extract_bounds(orig), extract_bounds(pol))
+    diff_counter("numeric interval", extract_ranges(orig), extract_ranges(pol))
     diff_counter("citation", extract_citations(orig), extract_citations(pol))
     diff_counter("figref", extract_figrefs(orig), extract_figrefs(pol))
     diff_counter("abbrev", extract_abbrevs(orig), extract_abbrevs(pol))
 
     original_sentences, polished_sentences = split_sentences(orig), split_sentences(pol)
-    sentence_aligned = len(original_sentences) == len(polished_sentences)
-    if not sentence_aligned:
+    original_paragraphs = [list(group) for _, group in groupby(original_sentences, key=lambda s: s["para"])]
+    polished_paragraphs = [list(group) for _, group in groupby(polished_sentences, key=lambda s: s["para"])]
+    if len(original_sentences) != len(polished_sentences):
         warnings.append("sentence count changed; recheck the edit log before claiming sentence-level preservation")
-    else:
-        for left, right in zip(original_sentences, polished_sentences):
+    if len(original_paragraphs) != len(polished_paragraphs):
+        warnings.append("paragraph count changed; verify the source-to-revision paragraph mapping")
+
+    aligned_sentences = 0
+    for index, (before, after) in enumerate(zip(original_paragraphs, polished_paragraphs), 1):
+        if len(original_paragraphs) != len(polished_paragraphs):
+            break
+        source, revised = (" ".join(s["text"] for s in group) for group in (before, after))
+        if extract_numbers(source) != extract_numbers(revised):
+            errors.append(f"paragraph {index}: numeric value, sign or unit moved or changed")
+        if extract_citations(source) != extract_citations(revised):
+            errors.append(f"paragraph {index}: citation moved or changed")
+        if len(before) != len(after):
+            warnings.append(f"paragraph {index}: sentence boundaries changed; check claim-to-citation and value pairing")
+            continue
+        for left, right in zip(before, after):
+            aligned_sentences += 1
             if extract_numbers(left["text"]) != extract_numbers(right["text"]):
                 errors.append(f"{left['id']}: numeric value, sign or unit moved or changed")
             if extract_bounds(left["text"]) != extract_bounds(right["text"]):
                 errors.append(f"{left['id']}: numeric bound moved or changed")
             if extract_citations(left["text"]) != extract_citations(right["text"]):
                 errors.append(f"{left['id']}: citation moved or changed")
+            if (re.search(r"分别|各自|\brespectively\b", left["text"], re.I)
+                    and ordered_values(left["text"]) != ordered_values(right["text"])):
+                issue = f"{left['id']}: respective values changed order; recheck each group/value pair"
+                warnings.append(issue)
+                start_before = re.split(r"[+−-]?\d", left["text"], maxsplit=1)[0]
+                start_after = re.split(r"[+−-]?\d", right["text"], maxsplit=1)[0]
+                if " ".join(start_before.split()).casefold() == " ".join(start_after.split()).casefold():
+                    errors.append(issue + " while the named groups kept their order")
             if negation_cue_count(left["text"]) != negation_cue_count(right["text"]):
                 warnings.append(f"{left['id']}: negation cue count changed; recheck negation scope")
             if qualifier_cue_count(left["text"]) != qualifier_cue_count(right["text"]):
@@ -246,7 +284,7 @@ def main(argv):
 
     # 全文 hedge 总计检查仅在句数不一致（无法句级定位）时运行；
     # 句数一致时由句级检查给出带句号的警告。
-    if not sentence_aligned:
+    if aligned_sentences < len(original_sentences):
         ho, hp = hedge_counts(orig), hedge_counts(pol)
         for tier in sorted(ho):
             if ho[tier] != hp[tier]:

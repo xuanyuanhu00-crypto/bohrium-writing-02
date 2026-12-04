@@ -53,10 +53,10 @@ SENTENCE_SPLIT = ORIGINAL.replace(
     "研究甲报道了最新认证结果。其认证效率达到 25.7%[3]，见图 2。")
 
 
-def run_check(tmp_path, polished, name="polished"):
+def run_check(tmp_path, polished, name="polished", original=ORIGINAL):
     orig = tmp_path / "orig.txt"
     pol = tmp_path / ("%s.txt" % name)
-    orig.write_text(ORIGINAL, encoding="utf-8")
+    orig.write_text(original, encoding="utf-8")
     pol.write_text(polished, encoding="utf-8")
     report = tmp_path / "report.json"
     proc = subprocess.run(
@@ -64,6 +64,31 @@ def run_check(tmp_path, polished, name="polished"):
          str(orig), str(pol), "--report", str(report)],
         capture_output=True, text=True)
     return proc, json.loads(report.read_text(encoding="utf-8"))
+
+
+def test_citations_and_values_cannot_switch_paragraphs_when_one_sentence_splits(tmp_path):
+    original = "Trial A reached 25% [1].\n\nTrial B reached 40% [2].\n"
+    revised = "Trial A was evaluated. It reached 40% [2].\n\nTrial B reached 25% [1].\n"
+    proc, report = run_check(tmp_path, revised, original=original)
+    assert proc.returncode == 1
+    assert "paragraph 1: citation moved or changed" in report["errors"]
+
+
+def test_preserves_interval_pairs_and_flags_respective_values_reordering(tmp_path):
+    original = "The windows were 7–28 d and 14–90 d. A and B reached 25% and 40%, respectively."
+    revised = "The windows were 7–90 d and 14–28 d. A and B reached 40% and 25%, respectively."
+    proc, report = run_check(tmp_path, revised, original=original)
+    assert proc.returncode == 1
+    assert any("numeric interval" in issue for issue in report["errors"])
+    assert any("respective values changed order" in issue for issue in report["warnings"])
+
+
+def test_respective_values_swap_without_changing_groups_fails(tmp_path):
+    original = "The A and B groups reached 25% and 40%, respectively."
+    revised = "The A and B groups reached 40% and 25%, respectively."
+    proc, report = run_check(tmp_path, revised, original=original)
+    assert proc.returncode == 1
+    assert any("named groups kept their order" in issue for issue in report["errors"])
 
 
 def test_minimal_edit_positive_case_passes(tmp_path):
